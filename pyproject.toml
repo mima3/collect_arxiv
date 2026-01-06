@@ -1,0 +1,21 @@
+[project]
+name = "collect-arxiv"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic>=2.12.5",
+    "python-dotenv>=1.2.1",
+    "sickle>=0.7.0",
+    "sqlalchemy>=2.0.45",
+    "tiktoken>=0.12.0",
+    "tqdm>=4.67.1",
+]
+
+[dependency-groups]
+dev = [
+    "pyrefly>=0.47.0",
+    "pytest>=9.0.2",
+    "ruff>=0.14.10",
+]
