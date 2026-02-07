@@ -3,12 +3,17 @@ from sqlalchemy import (
     Text,
     create_engine,
     select,
+    LargeBinary,
+    DateTime,
+    ForeignKey
 )
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
-from item import OAIDCMetadata
-from typing import List, Iterable, Iterator, Any
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+from item import OAIDCMetadata, OAIDCMetadataEx, EmbeddingBatchResult
+from typing import List, Iterable, Iterator
 import json
+from datetime import datetime, timezone
+from array import array
 
 
 class Base(DeclarativeBase):
@@ -27,6 +32,24 @@ class ArxivOaiMetadata(Base):
     descriptionList: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     createdAt: Mapped[str] = mapped_column(String(64))
     updatedAt: Mapped[str] = mapped_column(String(64))
+
+    openai_embedding: Mapped["ArxivOpenAiEmbedding | None"] = relationship(
+        back_populates="oai_metadata",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+
+class ArxivOpenAiEmbedding(Base):
+    __tablename__ = "arxiv_openai_embeddings"
+
+    id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("arxiv_oai_metadata.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    updatedAt: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    oai_metadata: Mapped["ArxivOaiMetadata"] = relationship(back_populates="openai_embedding")
 
 
 def bulk_upsert_oai_metadata(db: Session, items: Iterable[OAIDCMetadata]) -> None:
@@ -124,3 +147,120 @@ def get_oai_metadata(db: Session, from_date: str, to_date: str) -> Iterator[OAID
             createdAt=row.createdAt,
             updatedAt=row.updatedAt,
         )
+
+def get_oai_metadata_without_embedding(
+    db: Session,
+    from_date: str,
+    to_date: str,
+) -> Iterator[OAIDCMetadata]:
+    """
+    createdAt が [from_date, to_date) の範囲にあり、
+    かつ ArxivOpenAiEmbedding に対応レコードが存在しない ArxivOaiMetadata を返す。
+    """
+    stmt = (
+        select(ArxivOaiMetadata)
+        .outerjoin(ArxivOpenAiEmbedding, ArxivOpenAiEmbedding.id == ArxivOaiMetadata.id)
+        .where(ArxivOaiMetadata.createdAt >= from_date)
+        .where(ArxivOaiMetadata.createdAt < to_date)
+        .where(ArxivOpenAiEmbedding.id.is_(None))
+    )
+
+    for row in db.scalars(stmt):
+        yield OAIDCMetadata(
+            id=row.id,
+            setSpecs=json.loads(row.setSpecs),
+            identifierList=json.loads(row.identifierList),
+            titleList=json.loads(row.titleList),
+            creatorList=json.loads(row.creatorList),
+            subjectList=json.loads(row.subjectList),
+            descriptionList=json.loads(row.descriptionList),
+            createdAt=row.createdAt,
+            updatedAt=row.updatedAt,
+        )
+
+def unpack_embedding_f32(blob: bytes) -> list[float]:
+    a = array("f")
+    a.frombytes(blob)
+    return a.tolist()
+
+def get_oai_metadata_with_embedding(
+    db: Session,
+    from_date: str,
+    to_date: str,
+) -> Iterator[OAIDCMetadata]:
+    """
+    createdAt が [from_date, to_date) の範囲にあり、
+    対応する ArxivOpenAiEmbedding が存在するものを返し、
+    OAIDCMetadata.embedding に list[float] を入れる。
+    """
+    stmt = (
+        select(ArxivOaiMetadata, ArxivOpenAiEmbedding)
+        .join(ArxivOpenAiEmbedding, ArxivOpenAiEmbedding.id == ArxivOaiMetadata.id)
+        .where(ArxivOaiMetadata.createdAt >= from_date)
+        .where(ArxivOaiMetadata.createdAt <  to_date)
+    )
+
+    for meta, embrow in db.execute(stmt):
+        embedding_list: list[float] | None = None
+        if embrow.embedding is not None:
+            embedding_list = unpack_embedding_f32(embrow.embedding)
+
+        yield OAIDCMetadataEx(
+            id=meta.id,
+            setSpecs=json.loads(meta.setSpecs),
+            identifierList=json.loads(meta.identifierList),
+            titleList=json.loads(meta.titleList),
+            creatorList=json.loads(meta.creatorList),
+            subjectList=json.loads(meta.subjectList),
+            descriptionList=json.loads(meta.descriptionList),
+            createdAt=meta.createdAt,
+            updatedAt=meta.updatedAt,
+            embedding=embedding_list,  # ★ここ
+        )
+
+def pack_embedding_f32(vec: list[float]) -> bytes:
+    """list[float] -> float32 BLOB"""
+    return array("f", vec).tobytes()
+
+def bulk_upsert_openai_embeddings(
+    db: Session,
+    embeddings: list[EmbeddingBatchResult],
+    updated_at: datetime | None = None,
+) -> None:
+    """
+    EmbeddingBatchResult の list を arxiv_openai_embeddings に一括UPSERTする。
+    - id: ArxivOaiMetadata.id を参照する（FK）
+    - embedding: list[float] を float32 BLOB にして保存
+    - updatedAt: 引数 updated_at を保存（全行同一）
+    """
+    if not embeddings:
+        return
+
+    if updated_at is None:
+        updated_at = datetime.now(timezone.utc)
+
+    rows = [
+        {
+            "id": r.id,
+            "embedding": pack_embedding_f32(r.embedding),
+            "updatedAt": updated_at,
+        }
+        for r in embeddings
+    ]
+
+    stmt = sqlite_insert(ArxivOpenAiEmbedding).values(rows)
+
+    update_set = {
+        "embedding": stmt.excluded.embedding,
+        "updatedAt": stmt.excluded.updatedAt,
+    }
+
+    change_predicate = (ArxivOpenAiEmbedding.embedding != stmt.excluded.embedding)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["id"],
+        set_=update_set,
+        where=change_predicate,
+    )
+
+    db.execute(stmt)
+    db.commit()

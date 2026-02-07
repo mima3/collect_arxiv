@@ -15,3 +15,20 @@ class OAIDCMetadata(BaseModel):
     def to_embedding_text(self)->str:
         text = " ".join(self.titleList) + "\n" + " ".join(self.descriptionList)
         return text
+
+class OAIDCMetadataEx(OAIDCMetadata):
+    embedding: list[float]
+
+
+class EmbeddingInput(BaseModel):
+    id: str
+    text: str
+
+
+class EmbeddingBatchRequest(BaseModel):
+    batch_id: str
+    file_id: str
+
+class EmbeddingBatchResult(BaseModel):
+    id: str
+    embedding: list[float]

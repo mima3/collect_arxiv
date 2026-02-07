@@ -5,6 +5,9 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "faiss-cpu>=1.13.2",
+    "numpy>=2.4.0",
+    "openai>=2.14.0",
     "pydantic>=2.12.5",
     "python-dotenv>=1.2.1",
     "sickle>=0.7.0",
@@ -17,5 +20,6 @@ dependencies = [
 dev = [
     "pyrefly>=0.47.0",
     "pytest>=9.0.2",
+    "pytest-cov>=7.0.0",
     "ruff>=0.14.10",
 ]

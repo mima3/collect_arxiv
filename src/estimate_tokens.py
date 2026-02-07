@@ -1,4 +1,3 @@
-from item import OAIDCMetadata
 from arxiv_model import make_sqlite_engine, get_oai_metadata
 from sqlalchemy.orm import Session
 import tiktoken
